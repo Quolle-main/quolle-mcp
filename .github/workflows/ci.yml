@@ -21,3 +21,5 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm install
       - run: npm run build
+      # Drives the server over stdio with the MCP client, against a stand-in API.
+      - run: node --test

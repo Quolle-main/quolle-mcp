@@ -1,8 +1,8 @@
 # Quolle MCP Server
 
-Let AI agents — Claude Desktop, Cursor, and any [Model Context Protocol](https://modelcontextprotocol.io) client — send transactional email through [Quolle](https://quolle.com).
+Let AI agents — Claude Desktop, Cursor, and any [Model Context Protocol](https://modelcontextprotocol.io) client — send transactional email through [Quolle](https://quolle.com), and look up your contacts, campaigns, automations and templates.
 
-The agent gets tools to **send email**, **send batches**, **check delivery status**, **cancel scheduled sends**, and **list your verified domains** — so it can do things like *"email the new signup their verification code"* or *"send everyone on this list their receipt"* using your Quolle account.
+The agent can do things like *"email the new signup their verification code"*, *"how did Tuesday's newsletter do?"*, *"which automations have failing runs?"* or *"draft a welcome template and show me"*, using your Quolle account.
 
 ## Tools
 
@@ -14,12 +14,21 @@ The agent gets tools to **send email**, **send batches**, **check delivery statu
 | `list_emails` | List recent sends, filtered by status or recipient. |
 | `cancel_email` | Cancel a scheduled email before it sends. |
 | `list_domains` | List your sending domains + verification status (to find a valid `from`). |
+| `list_contact_lists` | Contact lists, with contact counts and double opt-in. |
+| `list_contacts` | A page of a list's contacts. |
+| `add_contact` | Add one person to a list (double opt-in applies). |
+| `list_segments`, `list_topics` | Saved audiences, and the topics people can opt out of. |
+| `list_campaigns`, `get_campaign` | Campaigns and their results: delivered, opened, clicked, bounced, who wasn't mailed and why. |
+| `check_campaign` | Check a draft campaign without sending: how many it would reach, and any problems to fix. |
+| `list_automations`, `get_automation`, `list_automation_runs` | Automations, results per step, and who is where (and any errors). |
+| `list_templates`, `get_template`, `save_template` | Read templates, and create or update one (as a draft if you like). |
+| `list_suppressions`, `suppress_address` | Check why an address isn't being mailed, or stop mailing one. |
 
 Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so clients can auto-approve the read-only ones and ask before a send or cancel.
 
-**Transactional only.** There's deliberately no way to send marketing mail from an agent; use Campaigns for that, where consent and unsubscribes are enforced.
+**No bulk sending.** An agent can't send marketing mail, launch a campaign, import a list or turn an automation on: those reach many people at once, so they stay in the dashboard or the [CLI](https://github.com/Quolle-main/quolle-cli), where a person sees the audience and confirms. Nor can it delete anything. It can read all of it, add one contact, suppress an address, and write templates.
 
-**Use a sending-only key** (Dashboard → API Keys → scope "Sending"). It can send, look up and cancel emails, which is all an agent usually needs. `list_domains` and `list_emails` need a full-access key. You can also restrict a key to specific sending domains.
+**Use a sending-only key if the agent only sends** (Dashboard → API Keys → scope "Sending"). It can send, look up and cancel emails. Every other tool needs a full-access key; a sending-only key gets `restricted_api_key` from them. You can also restrict a key to specific sending domains.
 
 **Errors keep the API's `code`** (for example `domain_not_verified`, `rate_limit_exceeded`), so the agent can tell "fix the request" from "wait and retry". Rate-limited calls are retried automatically.
 
