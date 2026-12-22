@@ -19,7 +19,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const BASE_URL = process.env.QUOLLE_BASE_URL?.replace(/\/+$/, "") || "https://api.quolle.com";
 const API_KEY = process.env.QUOLLE_API_KEY;
 const MAX_RETRIES = 3;
@@ -280,7 +280,7 @@ server.registerTool(
   {
     title: "Add a contact to a list",
     description:
-      "Add one person to a contact list, for example someone who just signed up. If the list has double opt-in, they get a confirmation email and stay pending until they click it. An address already on the account is added to the list and returned with duplicate: true. Only add people who asked to hear from this sender." +
+      "Add one person to a contact list, for example someone who just signed up. If the list has double opt-in, a new contact gets a confirmation email and stays pending until they click it. An address already on this list is left as it is and comes back as { duplicate: true, contact }. A likely mistyped address (gamil.com) is still added, with a `warning` whose `suggestion` you can offer the user. Only add people who asked to hear from this sender." +
       FULL_ACCESS,
     inputSchema: {
       listId: z.string().describe("The list's id (see list_contact_lists)."),
