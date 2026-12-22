@@ -1,7 +1,7 @@
 {
   "name": "@quolle/mcp",
-  "version": "1.1.1",
-  "description": "Official Quolle MCP server — let AI agents send transactional email via Quolle",
+  "version": "1.2.0",
+  "description": "Quolle MCP server: lets AI agents send transactional email and look up contacts, campaigns, automations and templates.",
   "license": "MIT",
   "homepage": "https://quolle.com",
   "repository": {
@@ -19,7 +19,8 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "test": "npm run build && node --test"
   },
   "keywords": [
     "quolle",
