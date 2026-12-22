@@ -2,6 +2,11 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.2.1 — 2026-12-22
+
+### Fixed
+- `add_contact` describes what the API returns: `{ duplicate: true, contact }` means the address was already on that list and nothing changed, and a likely mistyped address comes back with a `warning` to show the user.
+
 ## 1.2.0 — 2026-12-22
 
 ### Added
