@@ -2,6 +2,14 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.3.0 — 2026-12-24
+
+### Added
+- `get_campaign_links` (read-only): which links readers clicked, most clicked first, named by their words in the email.
+
+### Changed
+- `list_campaigns` and `get_campaign` explain held campaigns: why (`hold`), and that the user resumes one in the dashboard or CLI. Resuming sends mail, so like launching a campaign it isn't a tool here.
+
 ## 1.2.1 — 2026-12-22
 
 ### Fixed

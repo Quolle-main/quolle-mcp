@@ -51,11 +51,11 @@ test("lists every tool, with read-only lookups marked as such", async () => {
   for (const name of [
     "send_email", "send_batch", "get_email", "list_emails", "cancel_email", "list_domains",
     "list_contact_lists", "list_contacts", "add_contact", "list_segments", "list_topics",
-    "list_campaigns", "get_campaign", "check_campaign", "list_automations", "get_automation",
+    "list_campaigns", "get_campaign", "get_campaign_links", "check_campaign", "list_automations", "get_automation",
     "list_automation_runs", "list_templates", "get_template", "save_template",
     "list_suppressions", "suppress_address",
   ]) assert.ok(byName[name], `missing ${name}`);
-  for (const name of ["list_contacts", "get_campaign", "check_campaign", "get_automation", "list_suppressions"]) {
+  for (const name of ["list_contacts", "get_campaign", "get_campaign_links", "check_campaign", "get_automation", "list_suppressions"]) {
     assert.equal(byName[name].annotations?.readOnlyHint, true, name);
   }
   assert.equal(byName.add_contact.annotations?.readOnlyHint, false);
@@ -64,7 +64,7 @@ test("lists every tool, with read-only lookups marked as such", async () => {
 test("no tool can launch a campaign, import a list, enable an automation or delete", async () => {
   const { tools } = await client.listTools();
   const names = tools.map((t) => t.name).join(" ");
-  assert.doesNotMatch(names, /send_campaign|create_campaign|import|enable|delete|remove/);
+  assert.doesNotMatch(names, /send_campaign|create_campaign|resume|import|enable|delete|remove/);
 });
 
 test("lookups hit the right routes", async () => {
@@ -77,6 +77,8 @@ test("lookups hit the right routes", async () => {
   assert.equal(seen[0].line, "GET /v1/contacts/l1?page=2&limit=50");
   await call("get_campaign", { id: "b1" });
   assert.equal(seen[0].line, "GET /v1/broadcasts/b1");
+  await call("get_campaign_links", { id: "b1" });
+  assert.equal(seen[0].line, "GET /v1/broadcasts/b1/links");
   await call("list_automation_runs", { id: "a1", status: "failed" });
   assert.equal(seen[0].line, "GET /v1/automations/a1/runs?status=failed");
   await call("list_suppressions", { email: "x@acme.com" });

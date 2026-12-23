@@ -18,7 +18,7 @@ The agent can do things like *"email the new signup their verification code"*, *
 | `list_contacts` | A page of a list's contacts. |
 | `add_contact` | Add one person to a list (double opt-in applies). |
 | `list_segments`, `list_topics` | Saved audiences, and the topics people can opt out of. |
-| `list_campaigns`, `get_campaign` | Campaigns and their results: delivered, opened, clicked, bounced, who wasn't mailed and why. |
+| `list_campaigns`, `get_campaign`, `get_campaign_links` | Campaigns and their results: delivered, opened, clicked, bounced, who wasn't mailed and why, what people clicked, and why a campaign is held. |
 | `check_campaign` | Check a draft campaign without sending: how many it would reach, and any problems to fix. |
 | `list_automations`, `get_automation`, `list_automation_runs` | Automations, results per step, and who is where (and any errors). |
 | `list_templates`, `get_template`, `save_template` | Read templates, and create or update one (as a draft if you like). |
