@@ -19,7 +19,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const VERSION = "1.2.1";
+const VERSION = "1.3.0";
 const BASE_URL = process.env.QUOLLE_BASE_URL?.replace(/\/+$/, "") || "https://api.quolle.com";
 const API_KEY = process.env.QUOLLE_API_KEY;
 const MAX_RETRIES = 3;
@@ -320,7 +320,10 @@ server.registerTool(
   "list_campaigns",
   {
     title: "List campaigns",
-    description: "Marketing campaigns, newest first, with status and delivery, bounce and open counts." + FULL_ACCESS,
+    description:
+      "Marketing campaigns, newest first, with status and delivery, bounce and open counts." +
+      ` A campaign stopped part-way through has status "held", with \`hold\` saying why (and a due scheduled one that can't start yet shows \`hold\` too). If \`hold.resumable\` is true, the account stopped it (an unpaid or lapsed plan, a plan limit, a sending domain that stopped verifying) and the user can resume it in the dashboard or with \`quolle campaigns resume\` once that's dealt with; otherwise Quolle stopped it and support resumes it. Resuming sends mail, so it isn't a tool here.` +
+      FULL_ACCESS,
     inputSchema: {},
     annotations: READ,
   },
@@ -331,11 +334,26 @@ server.registerTool(
   "get_campaign",
   {
     title: "Get a campaign's results",
-    description: "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, and per-recipient activity." + FULL_ACCESS,
+    description:
+      "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, per-recipient activity, the saved template it started from, and `hold` if it's held (see list_campaigns)." +
+      FULL_ACCESS,
     inputSchema: { id: z.string().describe("The campaign's id (see list_campaigns).") },
     annotations: READ,
   },
   async ({ id }) => result(await api("GET", `/v1/broadcasts/${enc(id)}`)),
+);
+
+server.registerTool(
+  "get_campaign_links",
+  {
+    title: "What people clicked in a campaign",
+    description:
+      "Each link in a campaign with how many people clicked it and the total clicks, most clicked first, named by its words in the email (\"Apply for a loan\") where they can be found. A link is counted without its query string, so utm tags don't split it." +
+      FULL_ACCESS,
+    inputSchema: { id: z.string().describe("The campaign's id (see list_campaigns).") },
+    annotations: READ,
+  },
+  async ({ id }) => result(await api("GET", `/v1/broadcasts/${enc(id)}/links`)),
 );
 
 server.registerTool(
