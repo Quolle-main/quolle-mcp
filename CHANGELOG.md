@@ -2,6 +2,19 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.4.0 — 2026-12-25
+
+### Added
+- `send_email`: `cc`, `bcc`, several `replyTo` addresses (up to 10), your own `headers` (up to 12) and `topicId`. `send_batch` items take `replyTo` lists, `headers` and `topicId` (a batch refuses cc and bcc).
+- `reschedule_email`, `get_email_attachments` (read-only) and `share_email`.
+- `find_contacts` and `get_contact` (read-only): contacts across the account, by id or email address. `update_contact` (merged fields; `unsubscribed` can only be set to true) and `add_contact_to_list`. `get_contact_segments`, `list_contact_fields` and `list_contact_imports` (read-only).
+- `save_campaign_draft` and `duplicate_campaign`. Sending a draft stays with a person, in the dashboard or CLI. `get_campaign` returns a draft's saved content; `list_campaigns` pages with `limit` and `after`.
+- `publish_template` and `duplicate_template`.
+- `check_domain_dns` and `list_request_logs` (read-only).
+
+### Changed
+- `add_contact` can also add to several lists (`listIds`) or to the account on no list, and takes `phone`. `list_contacts` takes `after`.
+
 ## 1.3.0 — 2026-12-24
 
 ### Added

@@ -10,16 +10,17 @@
  * Transport: stdio (the standard for local MCP servers).
  *
  * Deliberately no bulk sending: there is no way to set `type: "marketing"`,
- * launch a campaign, import a list or turn an automation on from here. Those
- * reach many people at once and belong in the dashboard or the CLI, where a
- * person sees the audience and confirms. An agent can read all of it, add one
- * contact, suppress an address, and write templates.
+ * launch a campaign (or send a draft), import a list or turn an automation on
+ * from here. Those reach many people at once and belong in the dashboard or
+ * the CLI, where a person sees the audience and confirms. Nothing deletes
+ * either. An agent can read all of it, change one contact at a time, suppress
+ * an address, write templates and campaign drafts, and move or share one email.
  */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const VERSION = "1.3.0";
+const VERSION = "1.4.0";
 const BASE_URL = process.env.QUOLLE_BASE_URL?.replace(/\/+$/, "") || "https://api.quolle.com";
 const API_KEY = process.env.QUOLLE_API_KEY;
 const MAX_RETRIES = 3;
@@ -133,9 +134,23 @@ const emailFields = {
   text: z.string().optional().describe("Optional plain-text body (generated from html if omitted)."),
   template: z.string().optional().describe("Slug of a saved template. Use template OR html, not both."),
   variables: z.record(z.string(), z.unknown()).optional().describe("Template variables."),
-  replyTo: z.string().optional().describe("Reply-To address."),
+  replyTo: z
+    .union([z.string(), z.array(z.string()).min(1).max(10)])
+    .optional()
+    .describe("Reply-To address, or up to 10."),
+  headers: z
+    .record(z.string(), z.string())
+    .optional()
+    .describe('Up to 12 of your own email headers, e.g. { "X-Entity-Ref-ID": "order-123" }. Headers Quolle sets (From, To, Subject, List-Unsubscribe…) are refused.'),
+  topicId: z.string().optional().describe("The topic this email is about: contacts who opted out of it are skipped (see list_topics)."),
   scheduledAt: z.string().optional().describe("ISO 8601 time to send later, e.g. 2026-12-25T09:00:00Z."),
   metadata: z.record(z.string(), z.unknown()).optional().describe("Your own key/values, echoed back in webhooks."),
+};
+
+// Copies: send_email only (a batch refuses them).
+const copyFields = {
+  cc: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe("Copies, seen by everyone. to, cc and bcc together take at most 50 addresses."),
+  bcc: z.union([z.string(), z.array(z.string()).min(1)]).optional().describe("Blind copies, not seen by the other recipients. Counted in the same 50."),
 };
 
 const server = new McpServer({ name: "quolle", version: VERSION });
@@ -149,6 +164,7 @@ server.registerTool(
       "Send one transactional email (OTP, receipt, notification, verification). Provide `html` with `subject`, or a `template` slug with `variables`. The `from` domain must be verified. Pass an `idempotencyKey` (e.g. the order or user id plus purpose) so that if you retry, the email is not sent twice.",
     inputSchema: {
       ...emailFields,
+      ...copyFields,
       attachments: z.array(attachment).max(20).optional().describe("Up to 20 files, 10 MB total."),
       idempotencyKey: z.string().optional().describe("Same key = same result, never a second send. Strongly recommended."),
     },
@@ -164,7 +180,7 @@ server.registerTool(
   {
     title: "Send a batch of emails",
     description:
-      "Send up to 100 emails in one all-or-nothing request (no attachments in a batch). Each item takes the same fields as send_email.",
+      "Send up to 100 emails in one all-or-nothing request (no attachments, cc or bcc in a batch). Each item takes the same fields as send_email.",
     inputSchema: {
       emails: z.array(z.object(emailFields)).min(1).max(100).describe("The emails to send."),
       idempotencyKey: z.string().optional().describe("Same key = same result, never a second send."),
@@ -221,6 +237,51 @@ server.registerTool(
   async ({ id }) => result(await api("DELETE", `/v1/emails/${encodeURIComponent(id)}/cancel`)),
 );
 
+// ── reschedule_email ──────────────────────────────────────────────────────────
+server.registerTool(
+  "reschedule_email",
+  {
+    title: "Move a scheduled email",
+    description:
+      "Change when a scheduled email goes out. Same rules as scheduling: in the future, at most 90 days ahead. Only an email still scheduled can be moved (409 otherwise).",
+    inputSchema: {
+      id: z.string().describe("The scheduled email's id."),
+      scheduledAt: z.string().describe("New ISO 8601 time with an offset or Z, e.g. 2027-01-05T09:00:00Z."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ id, scheduledAt }) => result(await api("PATCH", `/v1/emails/${encodeURIComponent(id)}`, { scheduledAt })),
+);
+
+// ── get_email_attachments ─────────────────────────────────────────────────────
+server.registerTool(
+  "get_email_attachments",
+  {
+    title: "What an email carried",
+    description: "The attachments an email was sent with: file name, type and size. Quolle keeps the record, not the files themselves.",
+    inputSchema: { id: z.string().describe("The email's id.") },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  async ({ id }) => result(await api("GET", `/v1/emails/${encodeURIComponent(id)}/attachments`)),
+);
+
+// ── share_email ───────────────────────────────────────────────────────────────
+server.registerTool(
+  "share_email",
+  {
+    title: "Share a link to an email",
+    description:
+      "Make a link that shows an email as it was sent, for someone without access to the account (support, a colleague). Anyone with the link can view it until it expires, and it can't be withdrawn early, so only make one when asked.",
+    inputSchema: {
+      id: z.string().describe("The email's id."),
+      expiresInHours: z.number().int().min(1).max(168).optional().describe("Default 24."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+  },
+  async ({ id, expiresInHours }) =>
+    result(await api("POST", `/v1/emails/${encodeURIComponent(id)}/share`, expiresInHours ? { expiresInHours } : {})),
+);
+
 // ── list_domains ──────────────────────────────────────────────────────────────
 server.registerTool(
   "list_domains",
@@ -264,34 +325,151 @@ server.registerTool(
   "list_contacts",
   {
     title: "List contacts on a list",
-    description: "One page of a list's contacts, newest first, with subscription status." + FULL_ACCESS,
+    description:
+      "One page of a list's contacts, newest first, with subscription status. Page by number, or pass the last contact's id as `after`." + FULL_ACCESS,
     inputSchema: {
       listId: z.string().describe("The list's id (see list_contact_lists)."),
       page: z.number().int().min(1).optional().describe("Default 1."),
       limit: z.number().int().min(1).max(500).optional().describe("Default 100."),
+      after: z.string().optional().describe("The last contact id you have, for the next page."),
     },
     annotations: READ,
   },
-  async ({ listId, page, limit }) => result(await api("GET", `/v1/contacts/${enc(listId)}${qs({ page, limit })}`)),
+  async ({ listId, page, limit, after }) => result(await api("GET", `/v1/contacts/${enc(listId)}${qs({ page, limit, after })}`)),
+);
+
+server.registerTool(
+  "find_contacts",
+  {
+    title: "Find contacts in the account",
+    description:
+      "Contacts across the whole account (a contact exists once per address; lists group them), newest first. Filter by part of an address, by list, or by whether they unsubscribed. `has_more` says there is another page: pass the last id as `after`." +
+      FULL_ACCESS,
+    inputSchema: {
+      email: z.string().optional().describe("Part of an address, e.g. a domain."),
+      listId: z.string().optional().describe("Only contacts on this list."),
+      unsubscribed: z.boolean().optional(),
+      limit: z.number().int().min(1).max(500).optional().describe("Default 100."),
+      after: z.string().optional().describe("The last contact id you have, for the next page."),
+    },
+    annotations: READ,
+  },
+  async (q) => result(await api("GET", `/v1/contacts${qs(q)}`)),
+);
+
+server.registerTool(
+  "get_contact",
+  {
+    title: "Get a contact",
+    description: "One contact by id or email address: name, phone, custom fields, which lists it's on, and the topics it opted out of." + FULL_ACCESS,
+    inputSchema: { contact: z.string().describe("The contact's id, or its email address.") },
+    annotations: READ,
+  },
+  async ({ contact }) => result(await api("GET", `/v1/contacts/${enc(contact)}`)),
 );
 
 server.registerTool(
   "add_contact",
   {
-    title: "Add a contact to a list",
+    title: "Add a contact",
     description:
-      "Add one person to a contact list, for example someone who just signed up. If the list has double opt-in, a new contact gets a confirmation email and stays pending until they click it. An address already on this list is left as it is and comes back as { duplicate: true, contact }. A likely mistyped address (gamil.com) is still added, with a `warning` whose `suggestion` you can offer the user. Only add people who asked to hear from this sender." +
+      "Add one person, for example someone who just signed up: to one list (`listId`), to several (`listIds`), or to the account on no list. If a list has double opt-in, a new contact gets a confirmation email and stays pending until they click it. An address already there is left as it is and comes back as { duplicate: true, contact }. A likely mistyped address (gamil.com) is still added, with a `warning` whose `suggestion` you can offer the user. Only add people who asked to hear from this sender." +
       FULL_ACCESS,
     inputSchema: {
-      listId: z.string().describe("The list's id (see list_contact_lists)."),
+      listId: z.string().optional().describe("Add to this list (see list_contact_lists)."),
+      listIds: z.array(z.string()).max(20).optional().describe("Or add to these lists, up to 20. Not with listId."),
       email: z.string().describe("The contact's email address."),
       firstName: z.string().optional(),
       lastName: z.string().optional(),
+      phone: z.string().optional(),
       metadata: z.record(z.string(), z.unknown()).optional().describe("Custom fields, usable in segments and merge tags."),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   },
-  async ({ listId, ...contact }) => result(await api("POST", `/v1/contacts/${enc(listId)}`, contact)),
+  async ({ listId, listIds, ...contact }) => {
+    if (listId && listIds) {
+      return result({ ok: false, status: 0, data: { code: "invalid_input", error: "Give listId or listIds, not both." } });
+    }
+    // One list: the list route (also how double opt-in confirmations go out).
+    if (listId) return result(await api("POST", `/v1/contacts/${enc(listId)}`, contact));
+    return result(await api("POST", "/v1/contacts", listIds ? { ...contact, listIds } : contact));
+  },
+);
+
+server.registerTool(
+  "update_contact",
+  {
+    title: "Update a contact",
+    description:
+      "Change one contact, by id or email address. `metadata` is merged: keys given replace those keys and a null removes one. A null name or phone clears it. `unsubscribed` can only be set to true, when the person asked to stop getting marketing mail; opting back in is theirs to do. Custom fields declared with a type (see list_contact_fields) must match it." +
+      FULL_ACCESS,
+    inputSchema: {
+      contact: z.string().describe("The contact's id, or its email address."),
+      firstName: z.string().nullable().optional(),
+      lastName: z.string().nullable().optional(),
+      phone: z.string().nullable().optional(),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+      unsubscribed: z.literal(true).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ contact, ...fields }) => result(await api("PATCH", `/v1/contacts/${enc(contact)}`, fields)),
+);
+
+server.registerTool(
+  "add_contact_to_list",
+  {
+    title: "Put a contact on a list",
+    description: "Put an existing contact on another list. `added` is false if it was already there. Only for people who asked to hear about it." + FULL_ACCESS,
+    inputSchema: {
+      contact: z.string().describe("The contact's id, or its email address."),
+      listId: z.string().describe("The list's id (see list_contact_lists)."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+  },
+  async ({ contact, listId }) => result(await api("POST", `/v1/contacts/${enc(contact)}/lists/${enc(listId)}`)),
+);
+
+server.registerTool(
+  "get_contact_segments",
+  {
+    title: "Segments a contact is in",
+    description: "The saved segments a contact matches right now." + FULL_ACCESS,
+    inputSchema: { contact: z.string().describe("The contact's id, or its email address.") },
+    annotations: READ,
+  },
+  async ({ contact }) => result(await api("GET", `/v1/contacts/${enc(contact)}/segments`)),
+);
+
+server.registerTool(
+  "list_contact_fields",
+  {
+    title: "List typed contact fields",
+    description:
+      "Custom contact fields declared with a type (string, number, boolean or date). Values written through the API must match a declared field's type; undeclared fields are stored as given." +
+      FULL_ACCESS,
+    inputSchema: {},
+    annotations: READ,
+  },
+  async () => result(await api("GET", "/v1/contacts/properties")),
+);
+
+server.registerTool(
+  "list_contact_imports",
+  {
+    title: "List CSV imports",
+    description:
+      "Past CSV imports, newest first, with how many contacts each imported, updated and skipped. Importing itself is done in the dashboard or CLI." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().optional().describe("One import, with its full summary."),
+      limit: z.number().int().min(1).max(100).optional().describe("Default 50."),
+      after: z.string().optional().describe("The last import id you have, for the next page."),
+    },
+    annotations: READ,
+  },
+  async ({ id, limit, after }) =>
+    result(await api("GET", id ? `/v1/contacts/imports/${enc(id)}` : `/v1/contacts/imports${qs({ limit, after })}`)),
 );
 
 server.registerTool(
@@ -324,10 +502,13 @@ server.registerTool(
       "Marketing campaigns, newest first, with status and delivery, bounce and open counts." +
       ` A campaign stopped part-way through has status "held", with \`hold\` saying why (and a due scheduled one that can't start yet shows \`hold\` too). If \`hold.resumable\` is true, the account stopped it (an unpaid or lapsed plan, a plan limit, a sending domain that stopped verifying) and the user can resume it in the dashboard or with \`quolle campaigns resume\` once that's dealt with; otherwise Quolle stopped it and support resumes it. Resuming sends mail, so it isn't a tool here.` +
       FULL_ACCESS,
-    inputSchema: {},
+    inputSchema: {
+      limit: z.number().int().min(1).max(100).optional().describe("Default 50."),
+      after: z.string().optional().describe("The last campaign id you have, for the next page (when has_more is true)."),
+    },
     annotations: READ,
   },
-  async () => result(await api("GET", "/v1/broadcasts")),
+  async ({ limit, after }) => result(await api("GET", `/v1/broadcasts${qs({ limit, after })}`)),
 );
 
 server.registerTool(
@@ -335,7 +516,7 @@ server.registerTool(
   {
     title: "Get a campaign's results",
     description:
-      "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, per-recipient activity, the saved template it started from, and `hold` if it's held (see list_campaigns)." +
+      "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, per-recipient activity, the saved template it started from, and `hold` if it's held (see list_campaigns). A draft also carries `draft`: its saved list, sender, subject and HTML." +
       FULL_ACCESS,
     inputSchema: { id: z.string().describe("The campaign's id (see list_campaigns).") },
     annotations: READ,
@@ -383,6 +564,42 @@ server.registerTool(
     if (!reach.ok) return result(reach);
     return result({ ok: true, status: 200, data: { ...preflight.data, audience: reach.data } });
   },
+);
+
+server.registerTool(
+  "save_campaign_draft",
+  {
+    title: "Save a campaign draft",
+    description:
+      "Create a campaign draft, or change one by id. Every field is optional; a null clears one. Saving sends nothing: a person reviews the audience and sends it from the dashboard or with `quolle campaigns send-draft`. Use check_campaign to see who it would reach and what needs fixing." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().optional().describe("Change this draft. Omit to create a new one."),
+      name: z.string().nullable().optional().describe("Internal name."),
+      listId: z.string().nullable().optional().describe("The contact list it goes to."),
+      from: z.string().optional().describe('Sender, e.g. "Acme <news@mail.acme.com>".'),
+      replyTo: z.string().nullable().optional(),
+      subject: z.string().optional(),
+      html: z.string().optional(),
+      topicId: z.string().nullable().optional().describe("Leaves out people who opted out of this topic."),
+      segmentId: z.string().nullable().optional().describe("Only the list's contacts matching this segment."),
+      templateId: z.string().nullable().optional().describe("Start from a saved template (id or slug)."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  async ({ id, ...fields }) =>
+    result(id ? await api("PATCH", `/v1/broadcasts/${enc(id)}`, fields) : await api("POST", "/v1/broadcasts/drafts", fields)),
+);
+
+server.registerTool(
+  "duplicate_campaign",
+  {
+    title: "Copy a campaign into a new draft",
+    description: "Copy any campaign, sent or not, into a new draft with no recipients or results, to reuse it. Sends nothing." + FULL_ACCESS,
+    inputSchema: { id: z.string().describe("The campaign's id (see list_campaigns).") },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  async ({ id }) => result(await api("POST", `/v1/broadcasts/${enc(id)}/duplicate`)),
 );
 
 server.registerTool(
@@ -480,6 +697,34 @@ server.registerTool(
 );
 
 server.registerTool(
+  "publish_template",
+  {
+    title: "Publish a draft template",
+    description: "Make a draft template sendable. Changes nothing else and writes no version." + FULL_ACCESS,
+    inputSchema: { id: z.string().describe("The template's id (see list_templates).") },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ id }) => result(await api("POST", `/v1/templates/${enc(id)}/publish`)),
+);
+
+server.registerTool(
+  "duplicate_template",
+  {
+    title: "Copy a template",
+    description:
+      "Copy a template to change it without touching the original. The copy is a draft with its own history; slug defaults to the original's plus -copy." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().describe("The template's id (see list_templates)."),
+      slug: z.string().regex(/^[a-z0-9-]+$/).optional(),
+      name: z.string().optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  async ({ id, ...copy }) => result(await api("POST", `/v1/templates/${enc(id)}/duplicate`, copy)),
+);
+
+server.registerTool(
   "list_suppressions",
   {
     title: "List suppressed addresses",
@@ -506,6 +751,39 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   async ({ email }) => result(await api("POST", "/v1/suppressions", { email })),
+);
+
+server.registerTool(
+  "check_domain_dns",
+  {
+    title: "Check a domain's DNS records",
+    description:
+      "Look up a sending domain's DNS records now: each record's status (ok, missing or wrong), the value found, and whether they are all published. Use it to tell someone exactly which record to fix." +
+      FULL_ACCESS,
+    inputSchema: { id: z.string().describe("The domain's id (see list_domains).") },
+    annotations: READ,
+  },
+  async ({ id }) => result(await api("GET", `/v1/domains/${enc(id)}/records?check=true`)),
+);
+
+server.registerTool(
+  "list_request_logs",
+  {
+    title: "List API requests",
+    description:
+      "Requests made with the account's API keys in the last 30 days, newest first: method, path, status, time taken, and for an error the code and message returned. Use it to find out why a call failed. Bodies aren't recorded." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().optional().describe("One request, by id."),
+      status: z.string().optional().describe('An exact status ("422") or a class ("4xx", "5xx").'),
+      method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
+      apiKeyId: z.string().optional().describe("Only requests made with this key."),
+      limit: z.number().int().min(1).max(100).optional().describe("Default 50."),
+      after: z.string().optional().describe("The last request id you have, for the next page."),
+    },
+    annotations: READ,
+  },
+  async ({ id, ...q }) => result(await api("GET", id ? `/v1/request-logs/${enc(id)}` : `/v1/request-logs${qs(q)}`)),
 );
 
 async function main() {

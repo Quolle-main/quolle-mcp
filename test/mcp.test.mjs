@@ -54,17 +54,26 @@ test("lists every tool, with read-only lookups marked as such", async () => {
     "list_campaigns", "get_campaign", "get_campaign_links", "check_campaign", "list_automations", "get_automation",
     "list_automation_runs", "list_templates", "get_template", "save_template",
     "list_suppressions", "suppress_address",
+    "reschedule_email", "get_email_attachments", "share_email", "find_contacts", "get_contact", "update_contact",
+    "add_contact_to_list", "get_contact_segments", "list_contact_fields", "list_contact_imports",
+    "save_campaign_draft", "duplicate_campaign", "publish_template", "duplicate_template", "check_domain_dns", "list_request_logs",
   ]) assert.ok(byName[name], `missing ${name}`);
-  for (const name of ["list_contacts", "get_campaign", "get_campaign_links", "check_campaign", "get_automation", "list_suppressions"]) {
+  for (const name of [
+    "list_contacts", "get_campaign", "get_campaign_links", "check_campaign", "get_automation", "list_suppressions",
+    "get_email_attachments", "find_contacts", "get_contact", "get_contact_segments", "list_contact_fields",
+    "list_contact_imports", "check_domain_dns", "list_request_logs",
+  ]) {
     assert.equal(byName[name].annotations?.readOnlyHint, true, name);
   }
   assert.equal(byName.add_contact.annotations?.readOnlyHint, false);
 });
 
-test("no tool can launch a campaign, import a list, enable an automation or delete", async () => {
+test("no tool can launch a campaign, send a draft, import a list, enable an automation or delete", async () => {
   const { tools } = await client.listTools();
-  const names = tools.map((t) => t.name).join(" ");
-  assert.doesNotMatch(names, /send_campaign|create_campaign|resume|import|enable|delete|remove/);
+  // Reading import history is fine; no tool that changes anything may do these.
+  const writes = tools.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name).join(" ");
+  assert.doesNotMatch(writes, /send_campaign|send_draft|create_campaign|resume|import|enable|delete|remove|unsuppress/);
+  assert.ok(tools.every((t) => !t.annotations?.destructiveHint || t.name === "cancel_email"));
 });
 
 test("lookups hit the right routes", async () => {
@@ -137,4 +146,92 @@ test("API errors reach the agent with their code", async () => {
   assert.equal(r.isError, true);
   assert.equal(r.data.code, "restricted_api_key");
   assert.equal(r.data.status, 403);
+});
+
+test("send_email takes copies, several reply-to addresses, headers and a topic", async () => {
+  routes = { "POST /v1/emails/send": [200, { id: "e1" }] };
+  await call("send_email", {
+    from: "hi@mail.acme.com", to: "ada@acme.com", subject: "Hi", html: "<p>Hi</p>",
+    cc: ["a@acme.com"], bcc: "audit@acme.com", replyTo: ["s@acme.com", "t@acme.com"],
+    headers: { "X-Ref": "order-1" }, topicId: "t1",
+  });
+  assert.deepEqual(seen[0].body, {
+    from: "hi@mail.acme.com", to: "ada@acme.com", subject: "Hi", html: "<p>Hi</p>",
+    cc: ["a@acme.com"], bcc: "audit@acme.com", replyTo: ["s@acme.com", "t@acme.com"],
+    headers: { "X-Ref": "order-1" }, topicId: "t1",
+  });
+  const { tools } = await client.listTools();
+  const batch = tools.find((t) => t.name === "send_batch");
+  const item = batch.inputSchema.properties.emails.items.properties;
+  assert.ok(item.headers && item.topicId && !item.cc && !item.bcc);
+});
+
+test("one email: reschedule, attachments, share", async () => {
+  await call("reschedule_email", { id: "e1", scheduledAt: "2027-01-05T09:00:00Z" });
+  assert.deepEqual(seen[0], { line: "PATCH /v1/emails/e1", body: { scheduledAt: "2027-01-05T09:00:00Z" } });
+  await call("get_email_attachments", { id: "e1" });
+  assert.equal(seen[0].line, "GET /v1/emails/e1/attachments");
+  await call("share_email", { id: "e1", expiresInHours: 4 });
+  assert.deepEqual(seen[0], { line: "POST /v1/emails/e1/share", body: { expiresInHours: 4 } });
+  await call("share_email", { id: "e1" });
+  assert.deepEqual(seen[0].body, {});
+});
+
+test("account-wide contacts, by id or address", async () => {
+  await call("find_contacts", { email: "acme", unsubscribed: false, limit: 50, after: "c9" });
+  assert.equal(seen[0].line, "GET /v1/contacts?email=acme&unsubscribed=false&limit=50&after=c9");
+  await call("get_contact", { contact: "ada@acme.com" });
+  assert.equal(seen[0].line, "GET /v1/contacts/ada%40acme.com");
+  await call("add_contact", { email: "bo@acme.com", listIds: ["l1", "l2"], phone: "+234" });
+  assert.deepEqual(seen[0], { line: "POST /v1/contacts", body: { email: "bo@acme.com", phone: "+234", listIds: ["l1", "l2"] } });
+  await call("add_contact", { email: "cy@acme.com" });
+  assert.deepEqual(seen[0], { line: "POST /v1/contacts", body: { email: "cy@acme.com" } });
+  const both = await call("add_contact", { email: "x@acme.com", listId: "l1", listIds: ["l2"] });
+  assert.equal(both.isError, true);
+  assert.equal(seen.length, 0);
+  await call("update_contact", { contact: "c1", phone: null, metadata: { trial: null }, unsubscribed: true });
+  assert.deepEqual(seen[0], { line: "PATCH /v1/contacts/c1", body: { phone: null, metadata: { trial: null }, unsubscribed: true } });
+  // Opting someone back in isn't the sender's to do: the schema refuses it.
+  seen = [];
+  const optIn = await client.callTool({ name: "update_contact", arguments: { contact: "c1", unsubscribed: false } });
+  assert.equal(optIn.isError, true);
+  assert.equal(seen.length, 0);
+  await call("add_contact_to_list", { contact: "c1", listId: "l2" });
+  assert.equal(seen[0].line, "POST /v1/contacts/c1/lists/l2");
+  await call("get_contact_segments", { contact: "c1" });
+  assert.equal(seen[0].line, "GET /v1/contacts/c1/segments");
+  await call("list_contact_fields");
+  assert.equal(seen[0].line, "GET /v1/contacts/properties");
+  await call("list_contact_imports", { limit: 5 });
+  assert.equal(seen[0].line, "GET /v1/contacts/imports?limit=5");
+  await call("list_contact_imports", { id: "i1" });
+  assert.equal(seen[0].line, "GET /v1/contacts/imports/i1");
+});
+
+test("campaign drafts are saved and copied, never sent", async () => {
+  routes = { "POST /v1/broadcasts/drafts": [201, { draft: { id: "d1" } }] };
+  const r = await call("save_campaign_draft", { name: "Feb", listId: "l1" });
+  assert.equal(r.data.draft.id, "d1");
+  assert.deepEqual(seen[0], { line: "POST /v1/broadcasts/drafts", body: { name: "Feb", listId: "l1" } });
+  await call("save_campaign_draft", { id: "d1", subject: "February", segmentId: null });
+  assert.deepEqual(seen[0], { line: "PATCH /v1/broadcasts/d1", body: { subject: "February", segmentId: null } });
+  await call("duplicate_campaign", { id: "b1" });
+  assert.equal(seen[0].line, "POST /v1/broadcasts/b1/duplicate");
+  await call("list_campaigns", { limit: 10, after: "b0" });
+  assert.equal(seen[0].line, "GET /v1/broadcasts?limit=10&after=b0");
+});
+
+test("templates, domain DNS and request logs", async () => {
+  await call("publish_template", { id: "tp1" });
+  assert.equal(seen[0].line, "POST /v1/templates/tp1/publish");
+  await call("duplicate_template", { id: "tp1", slug: "welcome-v2" });
+  assert.deepEqual(seen[0], { line: "POST /v1/templates/tp1/duplicate", body: { slug: "welcome-v2" } });
+  await call("duplicate_template", { id: "tp1" });
+  assert.deepEqual(seen[0].body, {});
+  await call("check_domain_dns", { id: "d1" });
+  assert.equal(seen[0].line, "GET /v1/domains/d1/records?check=true");
+  await call("list_request_logs", { status: "4xx", method: "POST", apiKeyId: "k1" });
+  assert.equal(seen[0].line, "GET /v1/request-logs?status=4xx&method=POST&apiKeyId=k1");
+  await call("list_request_logs", { id: "r1" });
+  assert.equal(seen[0].line, "GET /v1/request-logs/r1");
 });
