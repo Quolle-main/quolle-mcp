@@ -1,6 +1,6 @@
 {
   "name": "@quolle/mcp",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Quolle MCP server: lets AI agents send transactional email and look up contacts, campaigns, automations and templates.",
   "license": "MIT",
   "homepage": "https://quolle.com",

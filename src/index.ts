@@ -20,7 +20,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-const VERSION = "1.4.0";
+const VERSION = "1.5.0";
 const BASE_URL = process.env.QUOLLE_BASE_URL?.replace(/\/+$/, "") || "https://api.quolle.com";
 const API_KEY = process.env.QUOLLE_API_KEY;
 const MAX_RETRIES = 3;
@@ -302,6 +302,8 @@ server.registerTool(
 const enc = encodeURIComponent;
 const READ = { readOnlyHint: true, openWorldHint: false } as const;
 const FULL_ACCESS = " Needs a full-access API key.";
+const OFFER_TAGS =
+  " Each recipient's code shows where the message has {{offerCode}}; {{offerName}}, {{offerDescription}} and {{offerExpires}} are available too.";
 
 function qs(params: Record<string, string | number | boolean | undefined>): string {
   const q = new URLSearchParams();
@@ -516,7 +518,7 @@ server.registerTool(
   {
     title: "Get a campaign's results",
     description:
-      "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, per-recipient activity, the saved template it started from, and `hold` if it's held (see list_campaigns). A draft also carries `draft`: its saved list, sender, subject and HTML." +
+      "One campaign: its stats (delivered, opened, clicked, bounced, unsubscribed), who was and wasn't mailed and why, per-recipient activity, the saved template it started from, and `hold` if it's held (see list_campaigns). A draft also carries `draft`: its saved list, sender, subject and HTML. `offer` is its coupon offer, and `revenue` what it earned: orders, buyers, revenue per currency, how many came by code or by click, and buyers as a percentage of delivered." +
       FULL_ACCESS,
     inputSchema: { id: z.string().describe("The campaign's id (see list_campaigns).") },
     annotations: READ,
@@ -551,13 +553,14 @@ server.registerTool(
       html: z.string(),
       topicId: z.string().optional().describe("Leaves out people who opted out of this topic."),
       segmentId: z.string().optional().describe("Only the list's contacts matching this segment."),
+      offerId: z.string().optional().describe("Its coupon offer, if any: the offer's tags are then filled, and an offer that can't be used is reported."),
     },
     annotations: READ,
   },
-  async ({ listId, topicId, segmentId, ...message }) => {
+  async ({ listId, topicId, segmentId, offerId, ...message }) => {
     const audience = { listId, ...(topicId ? { topicId } : {}), ...(segmentId ? { segmentId } : {}) };
     const [preflight, reach] = await Promise.all([
-      api("POST", "/v1/broadcasts/preflight", { ...audience, ...message }),
+      api("POST", "/v1/broadcasts/preflight", { ...audience, ...(offerId ? { offerId } : {}), ...message }),
       api("POST", "/v1/broadcasts/preview", audience),
     ]);
     if (!preflight.ok) return result(preflight);
@@ -584,6 +587,11 @@ server.registerTool(
       topicId: z.string().nullable().optional().describe("Leaves out people who opted out of this topic."),
       segmentId: z.string().nullable().optional().describe("Only the list's contacts matching this segment."),
       templateId: z.string().nullable().optional().describe("Start from a saved template (id or slug)."),
+      offerId: z
+        .string()
+        .nullable()
+        .optional()
+        .describe(`A coupon offer (see list_offers): every recipient gets their own code.${OFFER_TAGS}`),
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -784,6 +792,149 @@ server.registerTool(
     annotations: READ,
   },
   async ({ id, ...q }) => result(await api("GET", id ? `/v1/request-logs/${enc(id)}` : `/v1/request-logs${qs(q)}`)),
+);
+
+// ── Offers and purchases ─────────────────────────────────────────────────────
+// Looking up offers, codes and orders, creating an offer, adding codes and
+// recording an order. Spending a code, refunding an order and withdrawing an
+// offer change what customers can do at a checkout, so they're done in the
+// dashboard, CLI or SDKs, not here.
+
+server.registerTool(
+  "list_offers",
+  {
+    title: "List coupon offers",
+    description:
+      "The account's coupon offers: each gives every campaign recipient their own code. Shows, per offer, how many codes were given out, used, and are left (null left means Quolle makes codes as needed)." +
+      FULL_ACCESS,
+    inputSchema: { includeArchived: z.boolean().optional().describe("Include withdrawn offers.") },
+    annotations: READ,
+  },
+  async ({ includeArchived }) => result(await api("GET", `/v1/offers${qs({ includeArchived: includeArchived || undefined })}`)),
+);
+
+server.registerTool(
+  "get_offer",
+  {
+    title: "Get an offer and its codes",
+    description:
+      "One coupon offer with its counts, and optionally a page of its codes: who each was given to, in which campaign, and whether and on which order it was used." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().describe("The offer's id (see list_offers)."),
+      codes: z.enum(["all", "available", "assigned", "redeemed"]).optional().describe("Also list its codes with this status."),
+      limit: z.number().int().min(1).max(200).optional().describe("Codes per page. Default 50."),
+      after: z.string().optional().describe("The last code id you have, for the next page."),
+    },
+    annotations: READ,
+  },
+  async ({ id, codes, limit, after }) => {
+    const offer = await api("GET", `/v1/offers/${enc(id)}`);
+    if (!offer.ok || !codes) return result(offer);
+    const page = await api("GET", `/v1/offers/${enc(id)}/codes${qs({ status: codes, limit, after })}`);
+    if (!page.ok) return result(page);
+    return result({ ok: true, status: 200, data: { ...offer.data, codes: page.data } });
+  },
+);
+
+server.registerTool(
+  "check_offer_code",
+  {
+    title: "Check a coupon code",
+    description:
+      "Whether a coupon code can be used, and if not why (redeemed, expired, archived), which offer it's from, who it was given to and in which campaign. Checking doesn't spend it." +
+      FULL_ACCESS,
+    inputSchema: { code: z.string().describe("The code, e.g. XMAS-7KQ2MP4D. Case doesn't matter.") },
+    annotations: READ,
+  },
+  async ({ code }) => result(await api("GET", `/v1/offers/codes/${enc(code.trim())}`)),
+);
+
+server.registerTool(
+  "create_offer",
+  {
+    title: "Create a coupon offer",
+    description:
+      "Create a coupon offer. kind \"generated\": Quolle makes a unique code per recipient (prefix \"XMAS\" gives XMAS-7KQ2MP4D). kind \"uploaded\": the business's own codes, one per recipient — pass them in codes or add them with upload_offer_codes. Creating sends nothing; attach it to a campaign draft with save_campaign_draft's offerId." +
+      OFFER_TAGS +
+      FULL_ACCESS,
+    inputSchema: {
+      name: z.string().max(80).describe('Internal name, e.g. "Christmas gift".'),
+      kind: z.enum(["generated", "uploaded"]),
+      description: z.string().max(200).optional().describe('What the code gets them, shown in the email: "15% off your next order".'),
+      prefix: z.string().max(12).optional().describe("Generated codes only: letters and digits put in front of each code."),
+      expiresAt: z.string().optional().describe("ISO 8601: after this the codes stop working."),
+      codes: z.array(z.string()).max(10_000).optional().describe("Uploaded offers: the codes, up to 10,000."),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  async (params) => result(await api("POST", "/v1/offers", params)),
+);
+
+server.registerTool(
+  "upload_offer_codes",
+  {
+    title: "Add codes to an offer",
+    description:
+      "Add the business's own codes to an uploaded offer, up to 10,000 per call. Codes already in the account are skipped and reported as duplicates; unusable ones (not 3–64 letters, digits, - or _) are listed as invalid." +
+      FULL_ACCESS,
+    inputSchema: {
+      id: z.string().describe("The offer's id (see list_offers)."),
+      codes: z.array(z.string()).min(1).max(10_000),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async ({ id, codes }) => result(await api("POST", `/v1/offers/${enc(id)}/codes`, { codes })),
+);
+
+server.registerTool(
+  "list_purchases",
+  {
+    title: "List purchases",
+    description:
+      "Orders the business has recorded, newest first: amount, buyer, the coupon code used, and the campaign credited — by its code, or as the last campaign the buyer clicked in the 7 days before buying. For what a whole campaign earned, get_campaign's revenue is quicker." +
+      FULL_ACCESS,
+    inputSchema: {
+      campaignId: z.string().optional().describe("Only orders credited to this campaign."),
+      email: z.string().optional().describe("Only this buyer's orders."),
+      limit: z.number().int().min(1).max(100).optional().describe("Default 50."),
+      after: z.string().optional().describe("The last purchase id you have, for the next page (when has_more is true)."),
+    },
+    annotations: READ,
+  },
+  async (q) => result(await api("GET", `/v1/purchases${qs(q)}`)),
+);
+
+server.registerTool(
+  "get_purchase",
+  {
+    title: "Get a purchase",
+    description: "One recorded order, by the business's order id: amount, buyer, code, the campaign credited and why, and whether it was refunded." + FULL_ACCESS,
+    inputSchema: { orderId: z.string().describe("The business's own order number.") },
+    annotations: READ,
+  },
+  async ({ orderId }) => result(await api("GET", `/v1/purchases/${enc(orderId)}`)),
+);
+
+server.registerTool(
+  "report_purchase",
+  {
+    title: "Record a purchase",
+    description:
+      "Record a paid order so the campaign that brought the buyer is credited: the one whose coupon code was used, else the last campaign they clicked in the 7 days before. Safe to retry: the same orderId is recorded once (duplicate: true). A Quolle offer code passed as code is marked used. Works with a sending-only key too.",
+    inputSchema: {
+      orderId: z.string().describe("The business's own order number."),
+      amount: z.number().nonnegative().describe("Total paid, in major units: 15000.5 is ₦15,000.50."),
+      currency: z.string().length(3).optional().describe("Three letters. Default NGN."),
+      email: z.string().optional().describe("The buyer's address. Or give contactId."),
+      contactId: z.string().optional(),
+      code: z.string().optional().describe("The coupon code used, if any."),
+      occurredAt: z.string().optional().describe("ISO 8601: when it was paid. Default now; not in the future."),
+      metadata: z.record(z.string(), z.unknown()).optional(),
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (params) => result(await api("POST", "/v1/purchases", params)),
 );
 
 async function main() {

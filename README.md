@@ -27,7 +27,10 @@ The agent can do things like *"email the new signup their verification code"*, *
 | `list_segments`, `list_topics` | Saved audiences, and the topics people can opt out of. |
 | `list_campaigns`, `get_campaign`, `get_campaign_links` | Campaigns and their results: delivered, opened, clicked, bounced, who wasn't mailed and why, what people clicked, and why a campaign is held. |
 | `check_campaign` | Check a draft campaign without sending: how many it would reach, and any problems to fix. |
-| `save_campaign_draft`, `duplicate_campaign` | Write or change a campaign draft, or copy any campaign into a new one. A person sends it. |
+| `save_campaign_draft`, `duplicate_campaign` | Write or change a campaign draft (with a coupon offer if you like), or copy any campaign into a new one. A person sends it. |
+| `list_offers`, `get_offer`, `check_offer_code` | Coupon offers with how many codes were given, used and left; an offer's codes and who got them; whether a code can be used. |
+| `create_offer`, `upload_offer_codes` | Create an offer (Quolle makes a code per recipient, or uses your own), and add your own codes to one. |
+| `list_purchases`, `get_purchase`, `report_purchase` | Orders and the campaign each is credited to; record an order (safe to retry, works with a sending-only key). `get_campaign` shows what a campaign earned. |
 | `list_automations`, `get_automation`, `list_automation_runs` | Automations, results per step, and who is where (and any errors). |
 | `list_templates`, `get_template`, `save_template` | Read templates, and create or update one (as a draft if you like). |
 | `duplicate_template`, `publish_template` | Copy a template as a draft to change safely, and publish a draft so it can be sent. |
@@ -36,9 +39,9 @@ The agent can do things like *"email the new signup their verification code"*, *
 
 Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so clients can auto-approve the read-only ones and ask before a send or cancel.
 
-**No bulk sending.** An agent can't send marketing mail, launch a campaign or send a draft, import a list or turn an automation on: those reach many people at once, so they stay in the dashboard or the [CLI](https://github.com/Quolle-main/quolle-cli), where a person sees the audience and confirms. Nor can it delete anything, take a contact off a list, or opt anyone back in. It can read all of it, change one contact at a time, suppress an address, write templates and campaign drafts, and move or share one email.
+**No bulk sending.** An agent can't send marketing mail, launch a campaign or send a draft, import a list or turn an automation on: those reach many people at once, so they stay in the dashboard or the [CLI](https://github.com/Quolle-main/quolle-cli), where a person sees the audience and confirms. Nor can it delete anything, take a contact off a list, or opt anyone back in. Nor can it spend a coupon code, refund an order or withdraw an offer, which change what customers can do at a checkout. It can read all of it, change one contact at a time, suppress an address, write templates, campaign drafts and offers, record an order, and move or share one email.
 
-**Use a sending-only key if the agent only sends** (Dashboard → API Keys → scope "Sending"). It can send, look up and cancel emails. Every other tool needs a full-access key; a sending-only key gets `restricted_api_key` from them. You can also restrict a key to specific sending domains.
+**Use a sending-only key if the agent only sends** (Dashboard → API Keys → scope "Sending"). It can send, look up and cancel emails, and record orders with `report_purchase`. Every other tool needs a full-access key; a sending-only key gets `restricted_api_key` from them. You can also restrict a key to specific sending domains.
 
 **Errors keep the API's `code`** (for example `domain_not_verified`, `rate_limit_exceeded`), so the agent can tell "fix the request" from "wait and retry". Rate-limited calls are retried automatically.
 

@@ -2,6 +2,16 @@
 
 All notable changes to this package. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.5.0 — 2026-12-26
+
+### Added
+- `list_offers`, `get_offer` (optionally with a page of its codes) and `check_offer_code` (read-only).
+- `create_offer` and `upload_offer_codes`: offers that give every campaign recipient their own code. Creating one sends nothing.
+- `list_purchases` and `get_purchase` (read-only), and `report_purchase`: record an order so the campaign that brought the buyer is credited. Safe to retry; works with a sending-only key.
+- `offerId` on `save_campaign_draft` and `check_campaign`. `get_campaign` describes the campaign's `offer` and `revenue`.
+
+Spending a code, refunding an order and withdrawing an offer are left to the dashboard, CLI and SDKs.
+
 ## 1.4.0 — 2026-12-25
 
 ### Added
