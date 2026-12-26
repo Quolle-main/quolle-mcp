@@ -57,11 +57,14 @@ test("lists every tool, with read-only lookups marked as such", async () => {
     "reschedule_email", "get_email_attachments", "share_email", "find_contacts", "get_contact", "update_contact",
     "add_contact_to_list", "get_contact_segments", "list_contact_fields", "list_contact_imports",
     "save_campaign_draft", "duplicate_campaign", "publish_template", "duplicate_template", "check_domain_dns", "list_request_logs",
+    "list_offers", "get_offer", "check_offer_code", "create_offer", "upload_offer_codes",
+    "list_purchases", "get_purchase", "report_purchase",
   ]) assert.ok(byName[name], `missing ${name}`);
   for (const name of [
     "list_contacts", "get_campaign", "get_campaign_links", "check_campaign", "get_automation", "list_suppressions",
     "get_email_attachments", "find_contacts", "get_contact", "get_contact_segments", "list_contact_fields",
     "list_contact_imports", "check_domain_dns", "list_request_logs",
+    "list_offers", "get_offer", "check_offer_code", "list_purchases", "get_purchase",
   ]) {
     assert.equal(byName[name].annotations?.readOnlyHint, true, name);
   }
@@ -73,6 +76,9 @@ test("no tool can launch a campaign, send a draft, import a list, enable an auto
   // Reading import history is fine; no tool that changes anything may do these.
   const writes = tools.filter((t) => !t.annotations?.readOnlyHint).map((t) => t.name).join(" ");
   assert.doesNotMatch(writes, /send_campaign|send_draft|create_campaign|resume|import|enable|delete|remove|unsuppress/);
+  // Nor spend a code, refund an order or withdraw an offer: those change what
+  // customers can do at a checkout.
+  assert.doesNotMatch(writes, /redeem|refund|withdraw|archive/);
   assert.ok(tools.every((t) => !t.annotations?.destructiveHint || t.name === "cancel_email"));
 });
 
@@ -234,4 +240,57 @@ test("templates, domain DNS and request logs", async () => {
   assert.equal(seen[0].line, "GET /v1/request-logs?status=4xx&method=POST&apiKeyId=k1");
   await call("list_request_logs", { id: "r1" });
   assert.equal(seen[0].line, "GET /v1/request-logs/r1");
+});
+
+test("offers and purchases: lookups, creating an offer, adding codes, recording an order", async () => {
+  routes = {
+    "GET /v1/offers/of_1": [200, { offer: { id: "of_1", codes: { total: 3, assigned: 1, redeemed: 0, available: 2 } } }],
+    "GET /v1/offers/of_1/codes": [200, { data: [{ code: "SHIP-1" }], has_more: false }],
+    "POST /v1/purchases": [201, { purchase: { orderId: "1001", campaignId: "bc_1", attributedBy: "code" }, duplicate: false }],
+  };
+  await call("list_offers");
+  assert.equal(seen[0].line, "GET /v1/offers");
+  await call("list_offers", { includeArchived: true });
+  assert.equal(seen[0].line, "GET /v1/offers?includeArchived=true");
+
+  let r = await call("get_offer", { id: "of_1" });
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/offers/of_1"]);
+  r = await call("get_offer", { id: "of_1", codes: "available", limit: 10 });
+  assert.deepEqual(seen.map((s) => s.line), ["GET /v1/offers/of_1", "GET /v1/offers/of_1/codes?status=available&limit=10"]);
+  assert.equal(r.data.offer.codes.available, 2);
+  assert.equal(r.data.codes.data[0].code, "SHIP-1");
+
+  await call("check_offer_code", { code: " xmas-7kq2mp4d " });
+  assert.equal(seen[0].line, "GET /v1/offers/codes/xmas-7kq2mp4d");
+
+  await call("create_offer", { name: "Xmas", kind: "generated", prefix: "XMAS", description: "15% off" });
+  assert.deepEqual(seen[0], { line: "POST /v1/offers", body: { name: "Xmas", kind: "generated", prefix: "XMAS", description: "15% off" } });
+  await call("upload_offer_codes", { id: "of_1", codes: ["SHIP-1", "SHIP-2"] });
+  assert.deepEqual(seen[0], { line: "POST /v1/offers/of_1/codes", body: { codes: ["SHIP-1", "SHIP-2"] } });
+
+  r = await call("report_purchase", { orderId: "1001", amount: 15000, email: "ada@acme.com", code: "XMAS-7KQ2MP4D" });
+  assert.deepEqual(seen[0].body, { orderId: "1001", amount: 15000, email: "ada@acme.com", code: "XMAS-7KQ2MP4D" });
+  assert.equal(r.data.purchase.attributedBy, "code");
+
+  await call("list_purchases", { campaignId: "bc_1", limit: 5 });
+  assert.equal(seen[0].line, "GET /v1/purchases?campaignId=bc_1&limit=5");
+  await call("get_purchase", { orderId: "order #7" });
+  assert.equal(seen[0].line, "GET /v1/purchases/order%20%237");
+});
+
+test("campaign drafts and the pre-send check carry the offer", async () => {
+  routes = {
+    "POST /v1/broadcasts/preflight": [200, { ok: true, issues: [] }],
+    "POST /v1/broadcasts/preview": [200, { recipientCount: 2 }],
+  };
+  await call("save_campaign_draft", { id: "d1", offerId: "of_1" });
+  assert.deepEqual(seen[0], { line: "PATCH /v1/broadcasts/d1", body: { offerId: "of_1" } });
+  await call("save_campaign_draft", { id: "d1", offerId: null });
+  assert.deepEqual(seen[0].body, { offerId: null });
+
+  await call("check_campaign", { listId: "l1", from: "a@acme.com", subject: "Gift", html: "{{offerCode}}", offerId: "of_1" });
+  const preflight = seen.find((s) => s.line === "POST /v1/broadcasts/preflight");
+  const preview = seen.find((s) => s.line === "POST /v1/broadcasts/preview");
+  assert.equal(preflight.body.offerId, "of_1");
+  assert.deepEqual(preview.body, { listId: "l1" });
 });
